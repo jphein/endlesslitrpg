@@ -44,7 +44,12 @@ user unit said `10.0.6.115`, which is an HP printer (`npi0f3906.lan`), not famil
 
 Run every `systemctl --user` step as jp, in jp's own session. Use absolute paths throughout: `$P` is the checkout
 (`/home/jp/Projects/endlesslitrpg`) and `$B` is a new, dated backup directory. Each phase below starts only when the one
-before it succeeded. On a failure, undo **only the phases that completed**, in reverse order, using that phase's undo.
+before it succeeded.
+
+**Undo model.** Each mutating phase (D, E, F) has its own **local** undo. A local undo covers every step of its phase
+that ran, including when the phase failed partway, and it never calls another phase's undo. On a failure, run the local
+undo of the failed phase, then that of each earlier phase that ran, once each, in reverse order: F, then E, then D. A
+failure in A, B or C changes nothing and needs no undo.
 
 **A. Record (changes nothing; undo: none).**
 - Both managers' state for both units: `systemctl --user show` and `systemctl show`, each with
@@ -76,11 +81,13 @@ before it succeeded. On a failure, undo **only the phases that completed**, in r
 3. With both writers stopped, copy all of `data/`: `cp -a $P/data $B/data`.
 4. Check the copy: `cmp` each file, and run `sqlite3 $B/data/story.db 'PRAGMA integrity_check'`, which must say `ok`.
 
-Undo: re-enable and start the states recorded in A.
+Local undo (it is also the last undo to run): first check that no system `litrpg-*` unit is active and that
+`pgrep -x` finds neither binary. Then, only if the database was damaged, replace `$P/data` with `$B/data`. Only after
+that, re-apply the user units' recorded enabled and active states from A.
 
 **E. Move the user fragments and drop-ins into `$B`, then run `systemctl --user daemon-reload`.**
 
-Undo: move them back, run `daemon-reload`, then undo D.
+Local undo: move back whichever files were moved, then run `systemctl --user daemon-reload`. It starts nothing.
 
 **F. Install the system units.**
 1. `sudo install -m 0644 $P/deploy/litrpg-*.service /etc/systemd/system/`.
@@ -88,8 +95,11 @@ Undo: move them back, run `daemon-reload`, then undo D.
 3. `sudo systemctl daemon-reload`.
 4. Enable and start exactly the states recorded in A, and nothing more.
 
-Undo: `sudo systemctl disable --now` both units, remove exactly the files installed here, run `daemon-reload`, then undo
-E.
+Local undo, for whichever steps ran:
+1. `sudo systemctl disable --now` both units.
+2. Remove exactly the files installed here.
+3. `sudo systemctl daemon-reload`.
+4. Confirm that neither system unit is loaded or active.
 
 **G. Read it back.** A unit whose recorded state is inactive is started only for this check, then returned to that
 state.
@@ -104,5 +114,5 @@ state.
 - If the engine runs here, let it run one cycle.
 - CHECK user-unit-sandbox no longer lists this host's units.
 
-If any check fails, undo F, E and D in that order. Restore `data/` from `$B/data` only if the database itself was
-damaged, and with both units stopped.
+If any check fails, run the local undos of F, E and D, once each, in that order. Any restore of `data/` happens inside
+D's undo, after the system units are stopped and before the user units restart.

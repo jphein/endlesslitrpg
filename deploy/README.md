@@ -42,59 +42,67 @@ user unit said `10.0.6.115`, which is an HP printer (`npi0f3906.lan`), not famil
 
 ## Converting a host from user units
 
-Run every `systemctl --user` step as jp, in jp's own session. Stop at the first step that fails, and roll back.
+Run every `systemctl --user` step as jp, in jp's own session. Use absolute paths throughout: `$P` is the checkout
+(`/home/jp/Projects/endlesslitrpg`) and `$B` is a new, dated backup directory. Each phase below starts only when the one
+before it succeeded. On a failure, undo **only the phases that completed**, in reverse order, using that phase's undo.
 
-**1. Record the current state.** Keep all of it in one dated backup directory:
-- `systemctl --user cat` and `systemctl --user show -p FragmentPath,DropInPaths,Environment,EnvironmentFiles,UnitFileState,ActiveState,SubState,MainPID`
-  for both units;
-- copies of the fragment files, any drop-in directories, and any environment files they name;
-- `systemctl cat` for any `/etc/systemd/system/litrpg-*` that already exists, and copies of those files.
+**A. Record (changes nothing; undo: none).**
+- Both managers' state for both units: `systemctl --user show` and `systemctl show`, each with
+  `-p LoadState,UnitFileState,ActiveState,SubState,MainPID,FragmentPath,DropInPaths,Environment,EnvironmentFiles`.
+  Enabled, masked and active are separate facts, and all three are kept.
+- `systemctl --user cat` for both units.
+- Copies of the fragments, every drop-in, and every environment file they name.
+- **Refuse to go on** if any `/etc/systemd/system/litrpg-*` already exists, or if the system manager knows either unit.
+  This procedure covers a host where only user units exist.
+- `systemctl --user show-environment`, names only. Look for anything the units would inherit from the user manager
+  (`LITRPG_*`, `RUST_*`, `LD_*`, `XDG_*`). A system unit does not get these.
 
-Enabled, active and masked are recorded separately, because enabled does not mean running and running does not mean
-enabled.
+**B. Account for every difference (changes nothing; undo: none).**
+- `cmp` each fragment with `deploy/`.
+- Read each drop-in, each environment line, and each inherited name from A.
+- Every difference becomes a system drop-in, goes back into the repo, or is written down in `$B` as dropped on purpose.
 
-**2. Account for every difference.** Compare the effective user config with the repo:
-- each fragment with `cmp`;
-- each drop-in and environment line, read one by one.
+**C. Preflight (changes nothing; undo: none).**
+- Stage the units and the drop-ins from B in a directory, and run `systemd-analyze verify` on them. In the verify
+  output, confirm the drop-ins were loaded.
+- `id jp`.
+- As jp: both binaries are executable, and `ldd` with the units' `LD_LIBRARY_PATH` reports no `not found`.
+- Every `ReadWritePaths=` and `ReadOnlyPaths=` directory exists, since a missing one stops the namespace from being set
+  up.
 
-Every difference becomes a system drop-in, goes back into the repo, or is written down as dropped on purpose.
-
-**3. Preflight, before stopping anything:**
-- `systemd-analyze verify` on the system units plus their drop-ins, from a staging directory;
-- `id jp`;
-- the binaries and `LD_LIBRARY_PATH` libraries exist;
-- the `ReadWritePaths=` and `ReadOnlyPaths=` directories exist, since a missing one stops the namespace from being set up.
-
-**4. Stop the old units:**
+**D. Stop the user units.**
 1. `systemctl --user disable --now litrpg-daemon litrpg-engine`.
-2. Confirm both units are `inactive` and that no `litrpg-daemon` or `litrpg-engine` process is left.
-3. Back up `data/` (both writers are stopped, so the copy is consistent): `sqlite3 data/story.db ".backup '<backup>/story.db'"`.
-4. Move the user fragments and drop-ins into the backup directory, then run `systemctl --user daemon-reload`.
+2. Confirm both units are `inactive`, and that `pgrep -x` finds no `litrpg-daemon` or `litrpg-engine`.
+3. With both writers stopped, copy all of `data/`: `cp -a $P/data $B/data`.
+4. Check the copy: `cmp` each file, and run `sqlite3 $B/data/story.db 'PRAGMA integrity_check'`, which must say `ok`.
 
-**5. Install the system units:**
-- `sudo install -m 0644 deploy/litrpg-*.service /etc/systemd/system/`;
-- the drop-ins from step 2;
-- `sudo systemctl daemon-reload`.
+Undo: re-enable and start the states recorded in A.
 
-Then enable and start exactly the states recorded in step 1, and nothing more.
+**E. Move the user fragments and drop-ins into `$B`, then run `systemctl --user daemon-reload`.**
 
-**6. Read it back:**
+Undo: move them back, run `daemon-reload`, then undo D.
+
+**F. Install the system units.**
+1. `sudo install -m 0644 $P/deploy/litrpg-*.service /etc/systemd/system/`.
+2. Add the drop-ins from B.
+3. `sudo systemctl daemon-reload`.
+4. Enable and start exactly the states recorded in A, and nothing more.
+
+Undo: `sudo systemctl disable --now` both units, remove exactly the files installed here, run `daemon-reload`, then undo
+E.
+
+**G. Read it back.** A unit whose recorded state is inactive is started only for this check, then returned to that
+state.
 - `curl --fail --show-error http://localhost:8093/api/version`. The version must match the binary.
-- One RSS enclosure or `pcm_url` must carry this host's address.
-- The old user units are inactive, and `journalctl -u litrpg-daemon` is clean.
-- **Test the namespace itself, not the config.** As jp, inside the running daemon's mount namespace
-  (`sudo nsenter -t <MainPID> -m setpriv --reuid=jp --regid=jp --init-groups …`):
-  - a write in `data/` succeeds;
-  - a write in `media/` fails;
-  - a write in `$HOME` fails.
+- One RSS enclosure or `pcm_url` carries this host's address.
+- The user units are inactive, and `journalctl -u` is clean for both.
+- **The namespace itself, per running unit.** Run as jp, inside that unit's mount namespace
+  (`sudo nsenter -t <MainPID> -m setpriv --reuid=jp --regid=jp --init-groups touch …`), and remove the probe files
+  afterwards:
+  - daemon: a write in `data/` succeeds; writes in `media/` and in `$HOME` fail;
+  - engine: writes in `data/` and `media/` succeed; a write in `$HOME` fails.
+- If the engine runs here, let it run one cycle.
+- CHECK user-unit-sandbox no longer lists this host's units.
 
-  Remove the probe files afterwards. If the engine is enabled, do the same test on it, and let it run one cycle.
-- The CHECK user-unit-sandbox no longer lists this host's units.
-
-**Rollback:**
-1. `sudo systemctl disable --now litrpg-daemon litrpg-engine`.
-2. Remove the `/etc/systemd/system/litrpg-*` files you installed, restore any you backed up, then run
-   `sudo systemctl daemon-reload`.
-3. Restore the user fragments and drop-ins from the backup, then run `systemctl --user daemon-reload`.
-4. Re-apply the recorded enabled and active states.
-5. Restore `story.db` from the `.backup` copy only if the database itself was damaged.
+If any check fails, undo F, E and D in that order. Restore `data/` from `$B/data` only if the database itself was
+damaged, and with both units stopped.

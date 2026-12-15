@@ -81,9 +81,14 @@ failure in A, B or C changes nothing and needs no undo.
 3. With both writers stopped, copy all of `data/`: `cp -a $P/data $B/data`.
 4. Check the copy: `cmp` each file, and run `sqlite3 $B/data/story.db 'PRAGMA integrity_check'`, which must say `ok`.
 
-Local undo (it is also the last undo to run): first check that no system `litrpg-*` unit is active and that
-`pgrep -x` finds neither binary. Then, only if the database was damaged, replace `$P/data` with `$B/data`. Only after
-that, re-apply the user units' recorded enabled and active states from A.
+Local undo (it is also the last undo to run):
+- **No restore needed** (the usual case): re-apply the user units' recorded enabled and active states from A. This holds
+  even if D stopped only one of them.
+- **Restore needed** (the database was damaged):
+  1. Stop every `litrpg-*` unit in both managers, user and system.
+  2. Check that `pgrep -x` finds neither binary.
+  3. Replace `$P/data` with `$B/data`.
+  4. Then re-apply the recorded user states.
 
 **E. Move the user fragments and drop-ins into `$B`, then run `systemctl --user daemon-reload`.**
 

@@ -664,6 +664,10 @@ never pasted.
 
 `.pcm` is the *source* (both plugins produce it); `.mp3` is derived via ffmpeg. Outside the buffer
 window `.pcm` is pruned and regenerated on demand from `.mp3` if an older chapter is replayed.
+Whatever does the pruning (the engine or a maintenance command; nothing prunes yet) records it in
+the same change: a new migration adds `chapters.pcm_pruned_at`, the pruner writes it when it deletes a
+`.pcm`, and regeneration clears it. Presence is never inferred from a path string again (migration 004
+dropped `pcm_path` for that reason; the old values sit in `_audit_004_paths`). Issue #8.
 
 ### 8.1 Manifest
 
